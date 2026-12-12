@@ -1,15 +1,9 @@
 name: HA Codex image validation
 
 on:
+  push:
+    branches: [main]
   pull_request:
-    paths:
-      - "home_assistant_codex_app/**"
-      - ".github/workflows/validate-addon.yml"
-      - ".github/scripts/supervisor-options-fixture.cjs"
-      - ".github/scripts/terminal-probe.cjs"
-  # The Codex auto-update workflow dispatches this on its update branch before
-  # releasing, since pushes made with GITHUB_TOKEN start no workflows. As its
-  # own run, its checks carry the names main's ruleset requires.
   workflow_dispatch:
 
 permissions:
@@ -34,6 +28,9 @@ jobs:
     steps:
       - name: Check out repository
         uses: actions/checkout@v7
+
+      - name: Check the MCP proxy
+        run: node --test .github/scripts/mcp-proxy.test.cjs
 
       - name: Read pinned build configuration
         id: build_config
@@ -84,7 +81,8 @@ jobs:
             command -v nginx
             nginx -t -c /etc/ha-codex-nginx.conf
             command -v setpriv
-            id ha-codex-ha
+            id codex
+            id ha-mcp
             if command -v npm >/dev/null 2>&1; then
               echo "npm must not be installed" >&2
               exit 1
@@ -94,7 +92,7 @@ jobs:
       - name: Verify image metadata
         run: |
           image="ha-codex:pr-${{ github.event.pull_request.number || github.run_id }}-${{ matrix.arch }}"
-          test "$(docker image inspect "$image" --format '{{.Config.WorkingDir}}')" = "/homeassistant"
+          test "$(docker image inspect "$image" --format '{{.Config.WorkingDir}}')" = "/data/workspace"
           test "$(docker image inspect "$image" --format '{{json .Config.Cmd}}')" = '["/run.sh"]'
           # Docker would run a health check as root with the Supervisor token.
           test "$(docker image inspect "$image" --format '{{json .Config.Healthcheck}}')" = "null"
@@ -104,27 +102,12 @@ jobs:
         run: |
           image="ha-codex:pr-${{ github.event.pull_request.number || github.run_id }}-${{ matrix.arch }}"
           options_file="$RUNNER_TEMP/ha-codex-options.json"
-          printf '{}\n' > "$options_file"
-
-          # Bashio reads options from Supervisor, not /data/options.json.
-          # Supply only that read endpoint on an isolated CI network laid out
-          # like Supervisor's: the fixture takes the ingress gateway address.
+          # The gateway container uses the single trusted HA ingress address.
           docker network create --internal --subnet 172.30.32.0/23 ha-codex-smoke
-          docker run --detach \
-            --name ha-codex-supervisor-fixture \
-            --network ha-codex-smoke --ip 172.30.32.2 --network-alias supervisor \
-            --env FIXTURE_TOKEN=ci-supervisor-token-7f3a9c \
-            --volume "$options_file:/data/options.json:ro" \
+          docker run --detach --name ha-codex-supervisor-fixture \
+            --network ha-codex-smoke --ip 172.30.32.2 \
             --volume "$PWD/.github/scripts:/scripts:ro" \
-            --entrypoint node "$image" /scripts/supervisor-options-fixture.cjs
-
-          for attempt in $(seq 1 20); do
-            if docker exec ha-codex-supervisor-fixture curl --fail --silent http://127.0.0.1/addons/self/options/config; then
-              break
-            fi
-            sleep 1
-          done
-          docker exec ha-codex-supervisor-fixture curl --fail --silent http://127.0.0.1/addons/self/options/config
+            --entrypoint sleep "$image" 3600
 
           default_model="$(awk '$1 == "model:" && $2 !~ /^list\(/ {print $2}' home_assistant_codex_app/config.yaml)"
           test -n "$default_model"
@@ -135,9 +118,10 @@ jobs:
             IFS=: read -r model effort expected_effort <<< "$case"
             grep -E '^  model: list\(' home_assistant_codex_app/config.yaml | grep -F "$model"
             grep -E '^  reasoning_effort: list\(' home_assistant_codex_app/config.yaml | grep -E "[(|]${effort}[|)]"
-            printf '{"model":"%s","reasoning_effort":"%s","terminal_font_size":14,"terminal_scrollback":5000,"terminal_theme":"dark","session_persistence":true,"preserve_terminal_history":true,"patch_compatibility_mode":true,"skip_command_approvals":false,"file_transfer":false,"memories":false,"home_assistant_control":false,"allow_home_assistant_restart":false}\n' "$model" "$effort" > "$options_file"
-            docker run --detach --name ha-codex-runtime-smoke \
-              --network ha-codex-smoke "$image"
+            printf '{"model":"%s","reasoning_effort":"%s","terminal_font_size":14,"terminal_scrollback":5000,"terminal_theme":"dark","session_persistence":true,"preserve_terminal_history":true,"patch_compatibility_mode":true,"skip_command_approvals":false,"file_transfer":false,"memories":false}\n' "$model" "$effort" > "$options_file"
+            docker create --name ha-codex-runtime-smoke --network ha-codex-smoke "$image"
+            docker cp "$options_file" ha-codex-runtime-smoke:/data/options.json
+            docker start ha-codex-runtime-smoke
 
             # Ready when the terminal answers through the ingress proxy, as it
             # does for Supervisor's ingress and watchdog.
@@ -166,7 +150,6 @@ jobs:
               exit 1
             fi
             printf '%s\n' "$logs" | grep -F 'Terminal history mode: inline.'
-            printf '%s\n' "$logs" | grep -F 'Home Assistant control actions: false; Core restart: false.'
             printf '%s\n' "$logs" | grep -F 'Codex memories: false'
             printf '%s\n' "$logs" | grep -F 'Skip command approvals: false'
             if printf '%s\n' "$logs" | grep -E 'ERROR:|Failed to get addon config'; then
@@ -175,111 +158,82 @@ jobs:
             docker rm --force ha-codex-runtime-smoke
           done
 
-      - name: Verify ingress restriction and Supervisor token isolation
+      - name: Verify workspace, service isolation and ingress
         run: |
           image="ha-codex:pr-${{ github.event.pull_request.number || github.run_id }}-${{ matrix.arch }}"
-          options_file="$RUNNER_TEMP/ha-codex-options.json"
-          token="ci-supervisor-token-7f3a9c"
           addon=ha-codex-runtime-smoke
-
-          start_addon() {
-            printf '{"model":"gpt-6.2-sol","reasoning_effort":"xhigh","terminal_font_size":14,"terminal_scrollback":5000,"terminal_theme":"dark","session_persistence":true,"preserve_terminal_history":true,"patch_compatibility_mode":true,"skip_command_approvals":false,"file_transfer":false,"memories":false,"home_assistant_control":%s,"allow_home_assistant_restart":false}\n' "$1" > "$options_file"
-            docker rm --force "$addon" >/dev/null 2>&1 || true
-            # Supervisor passes the token in both variables.
-            docker run --detach --name "$addon" --network ha-codex-smoke \
-              --env SUPERVISOR_TOKEN="$token" --env HASSIO_TOKEN="$token" "$image"
+          gateway=ha-codex-supervisor-fixture
+          docker volume create ha-codex-smoke-data
+          docker create --name "$addon" --network ha-codex-smoke \
+            --env SUPERVISOR_TOKEN=ci-supervisor-token --env HASSIO_TOKEN=ci-supervisor-token \
+            --volume ha-codex-smoke-data:/data "$image"
+          docker cp "$RUNNER_TEMP/ha-codex-options.json" "$addon:/data/options.json"
+          docker start "$addon"
+          ready() {
             for attempt in $(seq 1 60); do
-              if docker exec ha-codex-supervisor-fixture curl --fail --silent --output /dev/null "http://$addon:7681/"; then
-                return 0
-              fi
-              sleep 2
+              if docker exec "$gateway" curl --fail --silent --output /dev/null "http://$addon:7681/"; then return; fi
+              sleep 1
             done
             docker logs "$addon"
             return 1
           }
-
-          # Runs inside the Codex terminal; results go to /tmp/terminal-probe.out.
-          probe_script="$(cat <<'PROBE'
-          exec > /tmp/terminal-probe.out 2>&1
-          token="ci-supervisor-""token-7f3a9c"
-          echo "env_token_vars=$(env | grep -cF -f /dev/fd/3 3<<<"$token")"
-          leaks=0
-          for f in /proc/[0-9]*/environ /proc/[0-9]*/cmdline; do
-            if c="$(tr '\0' '\n' < "$f" 2>/dev/null)" && [[ "$c" == *"$token"* ]]; then leaks=$((leaks+1)); fi
-          done
-          echo "proc_leaks=${leaks}"
-          echo "file_leaks=$(grep -rlF -f /dev/fd/3 /run /tmp /data /config /etc /homeassistant 3<<<"$token" 2>/dev/null | grep -vc '^/tmp/terminal-probe.out$')"
-          broker="$(pgrep -f ha-codex-ha-broker.cjs | head -n 1)"
-          echo "broker_running=$([ -n "$broker" ] && echo yes || echo no)"
-          if [ -n "$broker" ]; then
-            echo "broker_environ_readable=$(cat "/proc/$broker/environ" >/dev/null 2>&1 && echo yes || echo no)"
-            echo "broker_signalable=$(kill -0 "$broker" 2>/dev/null && echo yes || echo no)"
-          fi
-          echo "can_setuid=$(setpriv --reuid=ha-codex-ha true 2>/dev/null && echo yes || echo no)"
-          capbnd="$(awk '/^CapBnd/{print $2}' /proc/self/status)"
-          for c in 5:kill 6:setgid 7:setuid 13:net_raw 19:sys_ptrace; do echo "cap_${c#*:}=$(( (0x$capbnd >> ${c%%:*}) & 1 ))"; done
-          echo "direct_core_api_status=$(curl -s -o /dev/null -w '%{http_code}' --max-time 10 http://supervisor/core/api/)"
-          ha-codex-ha check >/dev/null 2>&1; echo "check_exit=$?"
-          HA_CODEX_ALLOW_HOME_ASSISTANT_RESTART=true ha-codex-ha restart >/dev/null 2>&1; echo "restart_exit=$?"
-          echo "127.0.0.1 supervisor" >> /etc/hosts
-          ha-codex-ha reload automation >/dev/null 2>&1; echo "reload_after_hosts_change_exit=$?"
-          printf 'PROBE%s\n' _FINISHED > /dev/tty
-          PROBE
-          )"
-          probe() {
-            docker exec ha-codex-supervisor-fixture node /scripts/terminal-probe.cjs \
-              "ws://$addon:7681/ws" "$(printf '%s\n' "$probe_script" | sed 's/^          //' | base64 -w0)"
-            docker exec "$addon" cat /tmp/terminal-probe.out
-          }
-          expect() {
-            printf '%s\n' "$results" | grep -Fx "$1" || { echo "::error::Expected $1"; exit 1; }
-          }
-
-          # Control actions on, Core restart off.
-          start_addon true
-
-          # Only the ingress gateway reaches the terminal, and only through nginx.
+          ready
           test "$(docker run --rm --network ha-codex-smoke --ip 172.30.32.50 --entrypoint curl "$image" \
             --silent --output /dev/null --write-out '%{http_code}' --max-time 10 "http://$addon:7681/")" = "403"
-          if docker exec ha-codex-supervisor-fixture curl --silent --output /dev/null --max-time 10 "http://$addon:7682/"; then
-            echo "::error::ttyd must listen on loopback only."
+          if docker exec "$gateway" curl --silent --fail --max-time 5 "http://$addon:7682/"; then exit 1; fi
+          if grep -Eq '^(homeassistant_api|hassio_api|map|full_access|host_network|docker_api):' home_assistant_codex_app/config.yaml; then
+            echo "::error::Unexpected API access or host mount requested"
             exit 1
           fi
 
-          results="$(probe)"
-          printf '%s\n' "$results"
-          expect env_token_vars=0
-          expect proc_leaks=0
-          expect file_leaks=0
-          expect broker_running=yes
-          expect broker_environ_readable=no
-          expect broker_signalable=no
-          expect can_setuid=no
-          for cap in kill setgid setuid net_raw sys_ptrace; do expect "cap_${cap}=0"; done
-          expect direct_core_api_status=401
-          expect check_exit=0
-          expect restart_exit=77
-          expect reload_after_hosts_change_exit=0
-          calls="$(docker exec ha-codex-supervisor-fixture curl --silent http://127.0.0.1/fixture/calls)"
-          printf '%s\n' "$calls"
-          printf '%s\n' "$calls" | grep -F '/services/automation/reload'
-          if printf '%s\n' "$calls" | grep -F '/services/homeassistant/restart'; then
-            echo "::error::Core restart must be refused while it is disabled."
-            exit 1
-          fi
-
-          # Control actions off: no broker, and the token is still nowhere.
-          start_addon false
-          results="$(probe)"
-          printf '%s\n' "$results"
-          expect env_token_vars=0
-          expect proc_leaks=0
-          expect file_leaks=0
-          expect broker_running=no
-          expect check_exit=77
+          # Exercise the real terminal process so the identity and environment
+          # assertions also cover tmux and the login shell.
+          probe=$(cat <<'PROBE'
+          set -eu
+          test "$(id -un)" = codex
+          test "$HOME" = /data/home
+          test "$PWD" = /data/workspace
+          test "$CODEX_HOME" = /data/codex
+          test "$(awk '/^NoNewPrivs:/{print $2}' /proc/self/status)" = 1
+          grep -Eq '^CapBnd:[[:space:]]+0+$' /proc/self/status
+          test -z "${SUPERVISOR_TOKEN:-}${HASSIO_TOKEN:-}"
+          test ! -r /run/s6/container_environment/SUPERVISOR_TOKEN
+          test ! -r /data/options.json
+          test ! -e /homeassistant
+          test ! -e /var/run/docker.sock
+          test ! -s /etc/codex/config.toml
+          echo workspace-ok > /data/workspace/ci-marker
+          echo settings-ok > /data/codex/ci-marker
+          printf 'PROBE%s\n' _FINISHED > /dev/tty
+          PROBE
+          )
+          docker exec "$gateway" node /scripts/terminal-probe.cjs \
+            "ws://$addon:7681/ws" "$(printf '%s\n' "$probe" | base64 -w0)"
+          docker stop "$addon"
+          # Exercise optional MCP setup on the same persistent volume. The
+          # probe only reads the local configuration and proxy health.
+          options_file="$RUNNER_TEMP/ha-codex-options.json"
+          jq '. + {ha_mcp_url:"https://ha.example.test/api/mcp/assist",ha_mcp_token:"ci-mcp-token"}' \
+            "$options_file" > "$RUNNER_TEMP/with-mcp.json"
+          docker cp "$RUNNER_TEMP/with-mcp.json" "$addon:/data/options.json"
+          docker start "$addon"
+          ready
+          test "$(docker exec "$addon" cat /data/workspace/ci-marker)" = workspace-ok
+          test "$(docker exec "$addon" cat /data/codex/ci-marker)" = settings-ok
+          docker exec --user codex --env HOME=/data/home --env CODEX_HOME=/data/codex \
+            "$addon" codex mcp get homeassistant --json | jq -e '.transport.url == "http://127.0.0.1:7763/mcp"'
+          docker exec --user codex "$addon" curl --fail --silent http://127.0.0.1:7763/health
+          if docker exec "$gateway" curl --silent --fail --max-time 5 "http://$addon:7763/health"; then exit 1; fi
+          docker stop "$addon"
+          docker cp "$options_file" "$addon:/data/options.json"
+          docker start "$addon"
+          ready
+          docker exec "$addon" test ! -s /etc/codex/config.toml
+          if docker exec --user codex "$addon" curl --silent --fail http://127.0.0.1:7763/health; then exit 1; fi
 
       - name: Clean up runtime containers and network
         if: always()
         run: |
           docker rm --force ha-codex-runtime-smoke ha-codex-supervisor-fixture 2>/dev/null || true
           docker network rm ha-codex-smoke 2>/dev/null || true
+          docker volume rm ha-codex-smoke-data 2>/dev/null || true

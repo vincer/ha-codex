@@ -5,10 +5,49 @@ readonly MODEL="$1"
 readonly TERMINAL_MODE="$2"
 # Keep this text free of single and double quotes: it is a bash single-quoted
 # string inside a TOML basic string.
-readonly HA_CODEX_INSTRUCTIONS='From shell commands, Home Assistant control is available only through the ha-codex-ha helper; this terminal has no Home Assistant API token. For a requested configuration check, reload, or restart, explain the intended action and use ha-codex-ha rather than direct curl, ha, hass, systemctl, or Docker access. Ask for command approval before any reload or restart. Run ha-codex-ha check before a Core restart; the helper enforces this too. Use ha-codex-ha --help to see the allowlisted actions. These limits cover shell commands only. MCP servers the user has added to Codex, such as HA-MCP, are separate: when the user asks, use their tools for anything those tools support, including changes such as dashboard edits, and describe each change before making it. Dashboard configuration may require a browser refresh; dashboard-resources only reloads Lovelace resources.'
+readonly HA_CODEX_INSTRUCTIONS='Work in /data/workspace. Use the configured Home Assistant MCP tools to read state or operate requested devices. Describe changes to Home Assistant before applying them.'
 readonly HA_CODEX_CONFIG_OVERRIDE="developer_instructions=\"${HA_CODEX_INSTRUCTIONS}\""
 
-cd /homeassistant
+cd /data/workspace || exit 1
+umask 077
+
+CODEX_CONFIG_FILE="${CODEX_HOME}/config.toml"
+# Codex renamed the memories feature flag from [features].memory_tool to
+# [features].memories and warns on every start while the old key remains.
+# A config.toml saved in the persistent Codex home may still hold the old key,
+# so rename it once here. Only that key is touched, in a
+# [features] table or as a top-level features.memory_tool dotted key. If the new
+# key is already present the old line is dropped instead, because a duplicate
+# key would make config.toml invalid.
+if [ -f "${CODEX_CONFIG_FILE}" ] && grep -Eq '^[[:space:]]*(features\.)?memory_tool[[:space:]]*=' "${CODEX_CONFIG_FILE}"; then
+  CODEX_CONFIG_MIGRATED="$(mktemp "${CODEX_HOME}/config.toml.XXXXXX")"
+  awk '
+    FNR == 1 { section = "" }
+    /^[[:space:]]*\[/ {
+      section = ($0 ~ /^[[:space:]]*\[[[:space:]]*features[[:space:]]*\][[:space:]]*(#.*)?$/) ? "features" : "other"
+    }
+    {
+      key = ""
+      if (section == "features" && $0 ~ /^[[:space:]]*memor(y_tool|ies)[[:space:]]*=/) key = $0
+      if (section == "" && $0 ~ /^[[:space:]]*features\.memor(y_tool|ies)[[:space:]]*=/) key = $0
+    }
+    NR == FNR {
+      if (key ~ /memories[[:space:]]*=/) has_memories = 1
+      next
+    }
+    key ~ /memory_tool[[:space:]]*=/ {
+      if (has_memories) next
+      sub(/memory_tool/, "memories")
+    }
+    { print }
+  ' "${CODEX_CONFIG_FILE}" "${CODEX_CONFIG_FILE}" > "${CODEX_CONFIG_MIGRATED}"
+  if ! cmp -s "${CODEX_CONFIG_MIGRATED}" "${CODEX_CONFIG_FILE}"; then
+    chmod 0600 "${CODEX_CONFIG_MIGRATED}"
+    mv -f "${CODEX_CONFIG_MIGRATED}" "${CODEX_CONFIG_FILE}"
+    echo "Migrated the deprecated Codex [features].memory_tool setting to [features].memories."
+  fi
+  rm -f "${CODEX_CONFIG_MIGRATED}"
+fi
 
 if ! codex login status >/dev/null 2>&1; then
   clear

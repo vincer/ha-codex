@@ -1,25 +1,38 @@
 #!/usr/bin/with-contenv bashio
 set -euo pipefail
 
-readonly CODEX_DATA_DIR="/config/codex"
-readonly TERMINAL_INDEX="/tmp/ha-codex-terminal.html"
+readonly CODEX_DATA_DIR="/data/codex"
+readonly TERMINAL_INDEX="/run/ha-codex/terminal.html"
 
-mkdir -p "${CODEX_DATA_DIR}"
+# Only the app's own persistent data is mounted. Keep the volume root and
+# the launcher's scratch directory out of the terminal user's write access.
+chown root:codex /data
+chmod 0710 /data
+chown root:root /data/options.json
+chmod 0600 /data/options.json
+install -d -m 0700 -o codex -g codex /data/home "${CODEX_DATA_DIR}" /data/workspace
+install -d -m 0755 -o root -g root /run/ha-codex
+
+# Use the terminal identity for any access to its writable configuration.
+AS_CODEX=(setpriv --reuid=codex --regid=codex --clear-groups
+  --inh-caps=-all --ambient-caps=-all --bounding-set=-all --no-new-privs)
 export CODEX_HOME="${CODEX_DATA_DIR}"
 
-FONT_SIZE="$(bashio::config 'terminal_font_size')"
-SCROLLBACK="$(bashio::config 'terminal_scrollback')"
-THEME="$(bashio::config 'terminal_theme')"
-PERSIST="$(bashio::config 'session_persistence')"
-PRESERVE_HISTORY="$(bashio::config 'preserve_terminal_history')"
-PATCH_COMPATIBILITY_MODE="$(bashio::config 'patch_compatibility_mode')"
-SKIP_COMMAND_APPROVALS="$(bashio::config 'skip_command_approvals')"
-FILE_TRANSFER="$(bashio::config 'file_transfer')"
-MEMORIES="$(bashio::config 'memories')"
-MODEL="$(bashio::config 'model')"
-REASONING_EFFORT="$(bashio::config 'reasoning_effort')"
-HOME_ASSISTANT_CONTROL="$(bashio::config 'home_assistant_control')"
-ALLOW_HOME_ASSISTANT_RESTART="$(bashio::config 'allow_home_assistant_restart')"
+# Read the validated file directly so Bashio never caches the MCP credential.
+option() {
+  jq -r --arg key "$1" '.[$key]' /data/options.json
+}
+FONT_SIZE="$(option 'terminal_font_size')"
+SCROLLBACK="$(option 'terminal_scrollback')"
+THEME="$(option 'terminal_theme')"
+PERSIST="$(option 'session_persistence')"
+PRESERVE_HISTORY="$(option 'preserve_terminal_history')"
+PATCH_COMPATIBILITY_MODE="$(option 'patch_compatibility_mode')"
+SKIP_COMMAND_APPROVALS="$(option 'skip_command_approvals')"
+FILE_TRANSFER="$(option 'file_transfer')"
+MEMORIES="$(option 'memories')"
+MODEL="$(option 'model')"
+REASONING_EFFORT="$(option 'reasoning_effort')"
 
 # "default" passes no --model, so Codex uses the model saved with /model (the
 # top-level model key in config.toml) or its own default. That saved model, when
@@ -29,7 +42,7 @@ EFFORT_MODEL="${MODEL}"
 SAVED_MODEL=""
 if [ "${MODEL}" = "default" ]; then
   if [ -f "${CODEX_CONFIG_FILE}" ]; then
-    SAVED_MODEL="$(awk -v squote="'" '
+    SAVED_MODEL="$(env -i PATH=/usr/bin:/bin "${AS_CODEX[@]}" awk -v squote="'" '
       /^[[:space:]]*\[/ { exit }
       /^[[:space:]]*model[[:space:]]*=/ {
         sub(/^[^=]*=[[:space:]]*/, "")
@@ -74,50 +87,11 @@ if [ "$(reasoning_effort_rank "${REASONING_EFFORT}")" -gt "$(reasoning_effort_ra
   REASONING_EFFORT="${MAX_REASONING_EFFORT}"
 fi
 
-export HA_CODEX_HOME_ASSISTANT_CONTROL="${HOME_ASSISTANT_CONTROL}"
-export HA_CODEX_ALLOW_HOME_ASSISTANT_RESTART="${ALLOW_HOME_ASSISTANT_RESTART}"
 export HA_CODEX_PATCH_COMPATIBILITY_MODE="${PATCH_COMPATIBILITY_MODE}"
 export HA_CODEX_SKIP_COMMAND_APPROVALS="${SKIP_COMMAND_APPROVALS}"
 export HA_CODEX_FILE_TRANSFER="${FILE_TRANSFER}"
 export HA_CODEX_MEMORIES="${MEMORIES}"
 export HA_CODEX_REASONING_EFFORT="${REASONING_EFFORT}"
-
-# Codex renamed the memories feature flag from [features].memory_tool to
-# [features].memories and warns on every start while the old key remains.
-# A config.toml saved in the persistent Codex home may still hold the old key,
-# so rename it once here. Only that key is touched, in a
-# [features] table or as a top-level features.memory_tool dotted key. If the new
-# key is already present the old line is dropped instead, because a duplicate
-# key would make config.toml invalid.
-if [ -f "${CODEX_CONFIG_FILE}" ] && grep -Eq '^[[:space:]]*(features\.)?memory_tool[[:space:]]*=' "${CODEX_CONFIG_FILE}"; then
-  CODEX_CONFIG_MIGRATED="$(mktemp)"
-  awk '
-    FNR == 1 { section = "" }
-    /^[[:space:]]*\[/ {
-      section = ($0 ~ /^[[:space:]]*\[[[:space:]]*features[[:space:]]*\][[:space:]]*(#.*)?$/) ? "features" : "other"
-    }
-    {
-      key = ""
-      if (section == "features" && $0 ~ /^[[:space:]]*memor(y_tool|ies)[[:space:]]*=/) key = $0
-      if (section == "" && $0 ~ /^[[:space:]]*features\.memor(y_tool|ies)[[:space:]]*=/) key = $0
-    }
-    NR == FNR {
-      if (key ~ /memories[[:space:]]*=/) has_memories = 1
-      next
-    }
-    key ~ /memory_tool[[:space:]]*=/ {
-      if (has_memories) next
-      sub(/memory_tool/, "memories")
-    }
-    { print }
-  ' "${CODEX_CONFIG_FILE}" "${CODEX_CONFIG_FILE}" > "${CODEX_CONFIG_MIGRATED}"
-  if ! cmp -s "${CODEX_CONFIG_MIGRATED}" "${CODEX_CONFIG_FILE}"; then
-    # cat keeps the existing file's ownership and permissions.
-    cat "${CODEX_CONFIG_MIGRATED}" > "${CODEX_CONFIG_FILE}"
-    bashio::log.info "Migrated the deprecated Codex [features].memory_tool setting to [features].memories."
-  fi
-  rm -f "${CODEX_CONFIG_MIGRATED}"
-fi
 
 TERMINAL_MODE="fullscreen"
 if [ "${PRESERVE_HISTORY}" = "true" ]; then
@@ -165,7 +139,6 @@ else
   bashio::log.info "Skip command approvals: false (default; Codex uses its own approval policy)."
 fi
 bashio::log.info "Sandbox mode applies when a Codex session starts; restart the add-on after changing it so a fresh session takes effect."
-bashio::log.info "Home Assistant control actions: ${HOME_ASSISTANT_CONTROL}; Core restart: ${ALLOW_HOME_ASSISTANT_RESTART}."
 if [ "${FILE_TRANSFER}" = "true" ]; then
   bashio::log.info "Terminal file transfer: true (trz/tsz enabled; may interfere with pasting long text)."
 else
@@ -212,13 +185,7 @@ if [ "${FILE_TRANSFER}" = "true" ]; then
   )
 fi
 
-# The Supervisor token grants Home Assistant Core API access
-# (homeassistant_api), so Codex's terminal must never have it. Keep a copy here
-# only to hand to the control broker, and remove every other copy before
-# anything Codex can run starts: the environment variables (including any other
-# variable holding the same value), and s6's saved copy of the container
-# environment. Each long-lived process below is started with exec, so none of
-# them keeps this script's original environment.
+# Strip Supervisor credentials from service environments and s6's saved copy.
 SUPERVISOR_API_TOKEN="${SUPERVISOR_TOKEN:-${HASSIO_TOKEN:-}}"
 TOKEN_ENV_ARGS=()
 while IFS= read -r name; do
@@ -235,36 +202,35 @@ for env_file in /run/s6/container_environment/*; do
   esac
 done
 
-# Home Assistant control actions go through a broker that holds the token in
-# memory under its own user ID; ha-codex-ha talks to it over a UNIX socket. It
-# is started only when control actions are enabled, and it enforces the Core
-# restart setting itself. The token reaches it on stdin, never as an argument
-# or environment variable.
-readonly HA_CONTROL_SOCKET_DIR="/run/ha-codex-ha"
-if [ "${HOME_ASSISTANT_CONTROL}" = "true" ]; then
-  if [ -z "${SUPERVISOR_API_TOKEN}" ]; then
-    bashio::log.warning "Home Assistant control actions are enabled, but no Supervisor token is available; they will not work."
-  else
-    install -d -m 0711 -o ha-codex-ha -g ha-codex-ha "${HA_CONTROL_SOCKET_DIR}"
-    (
-      ulimit -c 0
-      exec env -i PATH="/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin" \
-        setpriv --reuid=ha-codex-ha --regid=ha-codex-ha --clear-groups \
-          --inh-caps=-all --bounding-set=-all --no-new-privs \
-        node /usr/local/lib/ha-codex/ha-codex-ha-broker.cjs \
-          "${HA_CONTROL_SOCKET_DIR}/broker.sock" "${ALLOW_HOME_ASSISTANT_RESTART}" \
-        <<< "${SUPERVISOR_API_TOKEN}"
-    ) &
-    for _ in $(seq 1 50); do
-      [ -S "${HA_CONTROL_SOCKET_DIR}/broker.sock" ] && break
-      sleep 0.1
-    done
-    if [ ! -S "${HA_CONTROL_SOCKET_DIR}/broker.sock" ]; then
-      bashio::log.warning "The Home Assistant control broker did not start; control actions will not work."
-    fi
-  fi
-fi
 unset SUPERVISOR_API_TOKEN
+
+# Load the HA connection only into its dedicated proxy. The terminal's Codex
+# clients share a system config containing just the loopback URL. Recreate
+# it on every start so removing the options also removes the connection.
+install -d -m 0755 /etc/codex
+: > /etc/codex/config.toml
+if jq -e '[(.ha_mcp_url // ""), (.ha_mcp_token // "")] | any(length > 0)' /data/options.json >/dev/null; then
+  cd /
+  env -i PATH=/usr/local/bin:/usr/bin:/bin \
+    setpriv --reuid=ha-mcp --regid=ha-mcp --clear-groups \
+      --inh-caps=-all --ambient-caps=-all --bounding-set=-all --no-new-privs \
+    node /usr/local/bin/ha-codex-mcp-proxy.cjs < /data/options.json &
+  proxy_pid=$!
+  for _ in $(seq 1 50); do
+    curl --noproxy '*' --silent --fail --output /dev/null --max-time 1 http://127.0.0.1:7763/health && break
+    kill -0 "${proxy_pid}" 2>/dev/null || break
+    sleep 0.1
+  done
+  if ! curl --noproxy '*' --silent --fail --output /dev/null --max-time 1 http://127.0.0.1:7763/health; then
+    bashio::log.error "Could not start the Home Assistant MCP proxy. Check the app's MCP options."
+    exit 1
+  fi
+  cat > /etc/codex/config.toml <<'TOML'
+[mcp_servers.homeassistant]
+url = "http://127.0.0.1:7763/mcp"
+TOML
+fi
+chmod 0644 /etc/codex/config.toml
 
 # nginx answers on the ingress port and admits only the Home Assistant ingress
 # gateway and loopback; ttyd itself listens on loopback only.
@@ -274,19 +240,13 @@ if ! env "${TOKEN_ENV_ARGS[@]}" nginx -c /etc/ha-codex-nginx.conf; then
   exit 1
 fi
 
-# Codex runs as root so it can edit the Home Assistant configuration, but its
-# terminal starts without the capabilities that would let it reach the broker's
-# token: switching user IDs (setuid/setgid), reading other processes
-# (sys_ptrace), signaling processes of other users (kill), and capturing
-# network traffic (net_raw). The rest are dropped for good measure. Processes in
-# the terminal can never regain them.
-#
 # tmux (and Codex) take over the mouse, so a plain drag never creates a browser
 # selection. xterm.js lets Shift+drag force one everywhere, but on macOS the
 # equivalent Option+drag is off unless this option is set. The README's copy and
 # paste instructions rely on it.
+cd /data/workspace
 exec env "${TOKEN_ENV_ARGS[@]}" \
-  setpriv --bounding-set=-setuid,-setgid,-sys_ptrace,-kill,-net_raw,-net_admin,-sys_admin,-mknod \
+  HOME=/data/home USER=codex LOGNAME=codex SHELL=/bin/bash "${AS_CODEX[@]}" \
   /usr/local/bin/ttyd \
   --writable \
   --interface lo \

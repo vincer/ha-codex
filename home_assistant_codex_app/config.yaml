@@ -1,8 +1,8 @@
-name: HA Codex
-description: Before starting, select the Codex model in App Configuration. Patch compatibility mode is enabled by default so Codex can use normal patches on Home Assistant OS. To let Codex validate, reload, or restart Home Assistant, enable "Allow Home Assistant control actions" (and separately "Allow Home Assistant Core restart"), then restart this add-on.
-version: "1.2.53"
-slug: home_assistant_codex_app
-url: https://github.com/ambient-home-systems/ha-codex
+name: Local Codex
+description: Persistent Codex terminal for local network work, with a private workspace and optional Home Assistant access through MCP.
+version: "1.2.54"
+slug: local_codex
+url: https://github.com/vincer/ha-codex
 arch:
   - amd64
   - aarch64
@@ -13,16 +13,8 @@ ingress: true
 ingress_port: 7681
 ingress_stream: true
 watchdog: "http://[HOST]:[PORT:7681]/"
-homeassistant_api: true
 panel_icon: mdi:robot-outline
-panel_title: HA Codex
-map:
-  - type: homeassistant_config
-    read_only: false
-    path: /homeassistant
-  - type: addon_config
-    read_only: false
-    path: /config
+panel_title: Local Codex
 options:
   model: gpt-6.2-sol
   reasoning_effort: xhigh
@@ -35,8 +27,6 @@ options:
   skip_command_approvals: false
   file_transfer: false
   memories: false
-  home_assistant_control: false
-  allow_home_assistant_restart: false
 schema:
   model: list(default|gpt-6.2-astra|gpt-6.2-sol|gpt-6-astra|gpt-6.1-sol|gpt-6-sol|gpt-6.1-terra|gpt-6-luna|gpt-5.6-luna)
   reasoning_effort: list(default|low|medium|high|xhigh|max|ultra)
@@ -49,5 +39,5 @@ schema:
   skip_command_approvals: bool
   file_transfer: bool
   memories: bool
-  home_assistant_control: bool
-  allow_home_assistant_restart: bool
+  ha_mcp_url: "url?"
+  ha_mcp_token: "password?"

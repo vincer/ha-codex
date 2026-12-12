@@ -9,7 +9,7 @@ FROM ${BUILD_FROM}
 # local "docker build" work without extra arguments.
 ARG BUILD_ARCH
 ARG TARGETARCH
-# Pinned versions. The Codex auto-update workflow bumps CODEX_VERSION.
+# Pinned dependency versions.
 ARG TTYD_VERSION="1.7.7"
 ARG TRZSZ_VERSION="1.2.1"
 ARG CODEX_VERSION="0.177.1"
@@ -49,8 +49,10 @@ RUN case "${BUILD_ARCH:-${TARGETARCH}}" in \
       tar \
       tmux \
   && update-ca-certificates \
-  && addgroup -S ha-codex-ha \
-  && adduser -S -D -H -h /nonexistent -s /sbin/nologin -G ha-codex-ha ha-codex-ha \
+  && addgroup -S -g 10001 codex \
+  && adduser -S -D -H -u 10001 -h /data/home -s /bin/bash -G codex codex \
+  && addgroup -S -g 10002 ha-mcp \
+  && adduser -S -D -H -u 10002 -h /nonexistent -s /sbin/nologin -G ha-mcp ha-mcp \
   && curl -fsSL "https://github.com/tsl0922/ttyd/releases/download/${TTYD_VERSION}/ttyd.${TTYD_ARCH}" -o /usr/local/bin/ttyd \
   && chmod 0755 /usr/local/bin/ttyd \
   && curl -fsSL "https://github.com/trzsz/trzsz-go/releases/download/v${TRZSZ_VERSION}/trzsz_${TRZSZ_VERSION}_linux_${TRZSZ_ARCH}.tar.gz" -o /tmp/trzsz.tar.gz \
@@ -81,19 +83,16 @@ RUN case "${BUILD_ARCH:-${TARGETARCH}}" in \
 
 COPY run.sh /run.sh
 COPY session.sh /usr/local/bin/ha-codex-session
-COPY ha-codex-ha /usr/local/bin/ha-codex-ha
-COPY ha-codex-ha-broker.cjs /usr/local/lib/ha-codex/ha-codex-ha-broker.cjs
+COPY ha-codex-mcp-proxy.cjs /usr/local/bin/ha-codex-mcp-proxy.cjs
 COPY tmux.conf /etc/ha-codex-tmux.conf
 COPY nginx.conf /etc/ha-codex-nginx.conf
-RUN chmod 0755 /run.sh /usr/local/bin/ha-codex-session /usr/local/bin/ha-codex-ha \
-  && chmod 0644 /usr/local/lib/ha-codex/ha-codex-ha-broker.cjs /etc/ha-codex-nginx.conf \
-  && nginx -t -c /etc/ha-codex-nginx.conf \
-  && mkdir -p /homeassistant /config/codex
+RUN chmod 0755 /run.sh /usr/local/bin/ha-codex-session \
+  && chmod 0644 /etc/ha-codex-nginx.conf \
+  && nginx -t -c /etc/ha-codex-nginx.conf
 
-WORKDIR /homeassistant
+WORKDIR /data/workspace
 
 # No Docker HEALTHCHECK: Docker runs it as root with the full container
-# environment, Supervisor token included, using programs that Codex can
-# replace. Supervisor's watchdog (config.yaml) checks the add-on from outside.
+# environment, Supervisor token included. Supervisor's watchdog (config.yaml) checks the add-on from outside.
 
 CMD [ "/run.sh" ]
