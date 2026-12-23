@@ -245,6 +245,14 @@ fi
 # equivalent Option+drag is off unless this option is set. The README's copy and
 # paste instructions rely on it.
 cd /data/workspace
+# The web terminal only starts a session on first visit. The phone host needs
+# to start independently, using the same unprivileged account and login.
+if [ "$(option 'remote_control_on_start')" = "true" ]; then
+  env -i PATH=/usr/local/bin:/usr/bin:/bin LANG=C.UTF-8 \
+    HOME=/data/home USER=codex LOGNAME=codex SHELL=/bin/bash CODEX_HOME="${CODEX_DATA_DIR}" \
+    "${AS_CODEX[@]}" /bin/bash /usr/local/bin/ha-codex-remote </dev/null &
+fi
+
 exec env "${TOKEN_ENV_ARGS[@]}" \
   HOME=/data/home USER=codex LOGNAME=codex SHELL=/bin/bash "${AS_CODEX[@]}" \
   /usr/local/bin/ttyd \

@@ -23,6 +23,12 @@ Inside Codex, use `/mcp` to inspect the `homeassistant` server. As a first check
 - A separate process accepts local MCP requests and forwards them only to the configured HTTPS Assist endpoint. It holds the Home Assistant token. The shell sees a loopback URL.
 - Codex sign-in and preferences persist in `/data/codex`. App backups can contain credentials. Protect those backups and rotate the dedicated token before it expires.
 - Patch compatibility uses the container as the execution boundary. Shell commands can reach network services accessible from the app. Device-control permissions govern calls through Home Assistant.
-- Access from another device uses Home Assistant’s authenticated ingress. The terminal shares the availability of that route.
+- The web terminal uses Home Assistant’s authenticated ingress. The terminal shares the availability of that route.
+
+## Optional remote control
+
+For an existing Codex phone pairing, enable `remote_control_on_start` and restart the app. Leave **Start on boot** enabled. Once the app starts, the experimental CLI phone service runs independently of the web terminal. It uses the existing ChatGPT sign-in and a local Unix socket. It opens no new listening network port and creates no pairing codes. If you sign in after startup, restart the app to try again.
+
+This option defaults to off. Paired clients can use the Codex workspace, its network access and available tools, including any configured Home Assistant connection. To stop automatic startup, disable the option and restart the app. To revoke a pairing, remove it separately.
 
 The [upstream project](https://github.com/ambient-home-systems/ha-codex) maintains the original app. Updates to this fork are reviewed and published independently.

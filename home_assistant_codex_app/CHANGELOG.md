@@ -2,6 +2,10 @@
 
 All notable changes to HA Codex are documented here.
 
+## 1.2.55
+
+- Added an optional `remote_control_on_start` setting for previously paired devices. It defaults to off and requires a ChatGPT sign-in.
+
 ## 1.2.54
 
 - The fork runs Codex as a regular user with a private persistent workspace. Home Assistant access uses the Device control MCP endpoint through a credential-isolating proxy.

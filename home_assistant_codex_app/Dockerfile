@@ -83,6 +83,7 @@ RUN case "${BUILD_ARCH:-${TARGETARCH}}" in \
 
 COPY run.sh /run.sh
 COPY session.sh /usr/local/bin/ha-codex-session
+COPY remote.sh /usr/local/bin/ha-codex-remote
 COPY ha-codex-mcp-proxy.cjs /usr/local/bin/ha-codex-mcp-proxy.cjs
 COPY tmux.conf /etc/ha-codex-tmux.conf
 COPY nginx.conf /etc/ha-codex-nginx.conf

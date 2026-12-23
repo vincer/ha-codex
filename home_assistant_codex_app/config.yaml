@@ -1,6 +1,6 @@
 name: Local Codex
 description: Persistent Codex terminal for local network work, with a private workspace and optional Home Assistant access through MCP.
-version: "1.2.54"
+version: "1.2.55"
 slug: local_codex
 url: https://github.com/vincer/ha-codex
 arch:
@@ -22,6 +22,7 @@ options:
   terminal_scrollback: 5000
   terminal_theme: dark
   session_persistence: true
+  remote_control_on_start: false
   preserve_terminal_history: true
   patch_compatibility_mode: true
   skip_command_approvals: false
@@ -34,6 +35,7 @@ schema:
   terminal_scrollback: int(1000,50000)
   terminal_theme: list(dark|light)
   session_persistence: bool
+  remote_control_on_start: bool
   preserve_terminal_history: bool
   patch_compatibility_mode: bool
   skip_command_approvals: bool
