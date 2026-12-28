@@ -1,6 +1,8 @@
 name: Local Codex
 description: Persistent Codex terminal for local network work, with a private workspace and optional Home Assistant access through MCP.
-version: "1.2.55"
+version: "1.2.56"
+breaking_versions:
+  - "1.2.56"
 slug: local_codex
 url: https://github.com/vincer/ha-codex
 arch:
@@ -15,7 +17,12 @@ ingress_stream: true
 watchdog: "http://[HOST]:[PORT:7681]/"
 panel_icon: mdi:robot-outline
 panel_title: Local Codex
+map:
+  - type: homeassistant_config
+    path: /var/lib/local-codex/ha
+    read_only: false
 options:
+  allow_package_writes: false
   model: gpt-6.2-sol
   reasoning_effort: xhigh
   terminal_font_size: 14
@@ -29,6 +36,7 @@ options:
   file_transfer: false
   memories: false
 schema:
+  allow_package_writes: bool
   model: list(default|gpt-6.2-astra|gpt-6.2-sol|gpt-6-astra|gpt-6.1-sol|gpt-6-sol|gpt-6.1-terra|gpt-6-luna|gpt-5.6-luna)
   reasoning_effort: list(default|low|medium|high|xhigh|max|ultra)
   terminal_font_size: int(10,24)

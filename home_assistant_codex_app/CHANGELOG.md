@@ -2,6 +2,12 @@
 
 All notable changes to HA Codex are documented here.
 
+## 1.2.56
+
+- Manual update required. Supervisor mounts the Home Assistant configuration read/write behind a root-only directory. Back up before updating. The terminal cannot browse the configuration through this mount.
+- Added optional `allow_package_writes` for the web terminal and paired clients. It defaults to off. Save and restart Local Codex to change access. The new `ha-codex-package` command is limited to individual YAML files under `packages/local_codex`.
+- Review the [one-time package setup](https://github.com/vincer/ha-codex#optional-package-editing). Packages can perform Home Assistant actions. Check configuration before restarting Core.
+
 ## 1.2.55
 
 - Added an optional `remote_control_on_start` setting for previously paired devices. It defaults to off and requires a ChatGPT sign-in.

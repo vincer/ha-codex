@@ -29,8 +29,8 @@ jobs:
       - name: Check out repository
         uses: actions/checkout@v7
 
-      - name: Check the MCP proxy
-        run: node --test .github/scripts/mcp-proxy.test.cjs
+      - name: Check the MCP proxy and package service
+        run: node --test .github/scripts/*.test.cjs
 
       - name: Read pinned build configuration
         id: build_config
@@ -83,6 +83,8 @@ jobs:
             command -v setpriv
             id codex
             id ha-mcp
+            id ha-packages
+            test -x /usr/local/bin/ha-codex-package
             if command -v npm >/dev/null 2>&1; then
               echo "npm must not be installed" >&2
               exit 1
@@ -181,10 +183,15 @@ jobs:
           test "$(docker run --rm --network ha-codex-smoke --ip 172.30.32.50 --entrypoint curl "$image" \
             --silent --output /dev/null --write-out '%{http_code}' --max-time 10 "http://$addon:7681/")" = "403"
           if docker exec "$gateway" curl --silent --fail --max-time 5 "http://$addon:7682/"; then exit 1; fi
-          if grep -Eq '^(homeassistant_api|hassio_api|map|full_access|host_network|docker_api):' home_assistant_codex_app/config.yaml; then
-            echo "::error::Unexpected API access or host mount requested"
-            exit 1
-          fi
+          python3 - <<'PY'
+          import yaml
+          with open("home_assistant_codex_app/config.yaml") as src:
+              config = yaml.safe_load(src)
+          assert config["map"] == [{"type": "homeassistant_config", "path": "/var/lib/local-codex/ha", "read_only": False}]
+          assert config["options"]["allow_package_writes"] is False
+          assert config["schema"]["allow_package_writes"] == "bool"
+          assert not set(config).intersection(["homeassistant_api", "hassio_api", "full_access", "host_network", "docker_api", "privileged"])
+          PY
 
           # Exercise the real terminal process so the identity and environment
           # assertions also cover tmux and the login shell.
@@ -200,6 +207,8 @@ jobs:
           test ! -r /run/s6/container_environment/SUPERVISOR_TOKEN
           test ! -r /data/options.json
           test ! -e /homeassistant
+          test ! -x /var/lib/local-codex
+          if ha-codex-package list; then exit 1; fi
           test ! -e /var/run/docker.sock
           test ! -s /etc/codex/config.toml
           echo workspace-ok > /data/workspace/ci-marker
@@ -230,6 +239,11 @@ jobs:
           ready
           docker exec "$addon" test ! -s /etc/codex/config.toml
           if docker exec --user codex "$addon" curl --silent --fail http://127.0.0.1:7763/health; then exit 1; fi
+
+      - name: Check the optional package service on an isolated fixture
+        run: |
+          image="ha-codex:pr-${{ github.event.pull_request.number || github.run_id }}-${{ matrix.arch }}"
+          bash .github/scripts/check-packages.sh "$image" "$RUNNER_TEMP/ha-codex-options.json"
 
       - name: Clean up runtime containers and network
         if: always()

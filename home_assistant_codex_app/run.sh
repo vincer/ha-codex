@@ -4,8 +4,10 @@ set -euo pipefail
 readonly CODEX_DATA_DIR="/data/codex"
 readonly TERMINAL_INDEX="/run/ha-codex/terminal.html"
 
-# Only the app's own persistent data is mounted. Keep the volume root and
-# the launcher's scratch directory out of the terminal user's write access.
+# Keep the configuration mount behind a root-only parent, even when the
+# package service is disabled. Never change permissions on the mount itself.
+chown root:root /var/lib/local-codex
+chmod 0700 /var/lib/local-codex
 chown root:codex /data
 chmod 0710 /data
 chown root:root /data/options.json
@@ -203,6 +205,54 @@ for env_file in /run/s6/container_environment/*; do
 done
 
 unset SUPERVISOR_API_TOKEN
+
+# The package process inherits only the dedicated directory as its cwd.
+# Keep the mount inaccessible to the terminal, the MCP proxy and nginx.
+if [ -S /run/ha-codex/packages/service.sock ]; then
+  unlink /run/ha-codex/packages/service.sock
+fi
+start_package_service() (
+  cd -P /var/lib/local-codex/ha || exit 1
+  [ -f configuration.yaml ] && [ ! -L configuration.yaml ] || exit 1
+  if [ ! -e packages ]; then mkdir -m 0755 packages || exit 1; fi
+  [ -d packages ] && [ ! -L packages ] || exit 1
+  cd -P packages || exit 1
+  if [ ! -e local_codex ]; then
+    mkdir -m 0755 local_codex || exit 1
+    chown -h ha-packages:ha-packages local_codex || exit 1
+  fi
+  [ -d local_codex ] && [ ! -L local_codex ] || exit 1
+  cd -P local_codex || exit 1
+  # Do not take over a pre-existing directory or relax its permissions.
+  [ "$(stat -c %u .)" = 10003 ] || exit 1
+  install -d -m 0750 -o ha-packages -g codex /run/ha-codex/packages || exit 1
+  chmod 2750 /run/ha-codex/packages || exit 1
+  env -i PATH=/usr/local/bin:/usr/bin:/bin \
+    setpriv --reuid=ha-packages --regid=ha-packages --clear-groups \
+      --inh-caps=-all --ambient-caps=-all --bounding-set=-all --no-new-privs \
+    /usr/local/bin/ha-codex-package --serve </dev/null &
+  package_pid=$!
+  cd / || exit 1
+  for _ in $(seq 1 50); do
+    kill -0 "${package_pid}" 2>/dev/null || exit 1
+    if [ -S /run/ha-codex/packages/service.sock ] &&
+       env -i PATH=/usr/local/bin:/usr/bin:/bin "${AS_CODEX[@]}" /usr/local/bin/ha-codex-package list >/dev/null 2>&1; then
+      exit 0
+    fi
+    sleep 0.1
+  done
+  kill "${package_pid}" 2>/dev/null || true
+  exit 1
+)
+if [ "$(option 'allow_package_writes')" = "true" ]; then
+  if start_package_service; then
+    bashio::log.info "Package editing enabled for packages/local_codex."
+  else
+    bashio::log.warning "Package editing unavailable. Check the mount and packages/local_codex directory ownership."
+  fi
+else
+  bashio::log.info "Package editing disabled."
+fi
 
 # Load the HA connection only into its dedicated proxy. The terminal's Codex
 # clients share a system config containing just the loopback URL. Recreate

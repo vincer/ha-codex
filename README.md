@@ -17,9 +17,35 @@ Enable the [Home Assistant MCP server](https://www.home-assistant.io/integration
 
 Inside Codex, use `/mcp` to inspect the `homeassistant` server. As a first check, ask Codex to read a named exposed sensor and report its current value and unit. The available tools and entities come from Home Assistant. The Assist endpoint can also operate exposed devices.
 
+## Optional package editing
+
+Version 1.2.56 adds a permission and requires a manual update. Back up Home Assistant and Local Codex before installing. Supervisor mounts the full Home Assistant configuration read/write inside the app, even with the option off. The parent directory is root-only. The terminal and phone client have no direct file access through this mount.
+
+To allow editing, enable **allow_package_writes** in Local Codex configuration, save and restart the app. Let the service create the `packages/local_codex` directory. The log should say **Package editing enabled for packages/local_codex**. A separate unprivileged service reads and writes individual package files in that directory through a local Unix socket. There is no new network listener. Leave the option off unless you trust everyone with terminal or paired-device access. Packages can perform powerful actions under Home Assistant's authority. Review changes before loading them.
+
+1. If the Home Assistant configuration already has `packages: !include_dir_named packages`, it includes this subdirectory automatically. Otherwise, for a configuration with no existing packages, add the following to `configuration.yaml`. Merge into any existing `homeassistant:` section.
+
+   ```yaml
+   homeassistant:
+     packages: !include_dir_named packages/local_codex
+   ```
+
+   For an existing mapping or a merge-named include, preserve that layout and follow the [package documentation](https://www.home-assistant.io/docs/configuration/packages/). Merge-named includes require the package name as an outer key. Keep basenames unique.
+2. Ask Codex to use `ha-codex-package` to review and install a YAML package. Commands accept a lowercase identifier without an extension, starting with a letter and containing up to 63 letters, digits or underscores. Files are UTF-8, up to 512 KiB. A put replaces the named file atomically. Read and back up any previous version before changing it.
+
+   ```bash
+   ha-codex-package list
+   ha-codex-package put example < example.yaml
+   ha-codex-package get example
+   ```
+
+3. Check the configuration in the Home Assistant YAML tools and restart Core only after a successful check. The package command itself never reloads or restarts Core. To remove a file, use `ha-codex-package remove example` and repeat the check.
+
+Turning off the option and restarting the app stops the service. Installed packages remain in place. If the folder already exists under a different owner or is a symlink, the service refuses to take it over. The terminal still starts. Review the directory with a Home Assistant file editor before retrying.
+
 ## Access and storage
 
-- The terminal runs as an unprivileged Linux user in the app container. Home Assistant’s live configuration and the Docker socket are outside its filesystem. The app requests no Home Assistant Core or Supervisor management API grant.
+- The terminal runs as an unprivileged Linux user in the app container. It cannot traverse the private configuration mount. The app requests no Docker socket, Home Assistant Core or Supervisor management API grant.
 - A separate process accepts local MCP requests and forwards them only to the configured HTTPS Assist endpoint. It holds the Home Assistant token. The shell sees a loopback URL.
 - Codex sign-in and preferences persist in `/data/codex`. App backups can contain credentials. Protect those backups and rotate the dedicated token before it expires.
 - Patch compatibility uses the container as the execution boundary. Shell commands can reach network services accessible from the app. Device-control permissions govern calls through Home Assistant.

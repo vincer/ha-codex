@@ -53,6 +53,10 @@ RUN case "${BUILD_ARCH:-${TARGETARCH}}" in \
   && adduser -S -D -H -u 10001 -h /data/home -s /bin/bash -G codex codex \
   && addgroup -S -g 10002 ha-mcp \
   && adduser -S -D -H -u 10002 -h /nonexistent -s /sbin/nologin -G ha-mcp ha-mcp \
+  && addgroup -S -g 10003 ha-packages \
+  && adduser -S -D -H -u 10003 -h /nonexistent -s /sbin/nologin -G ha-packages ha-packages \
+  && mkdir -p /var/lib/local-codex/ha \
+  && chmod 0700 /var/lib/local-codex \
   && curl -fsSL "https://github.com/tsl0922/ttyd/releases/download/${TTYD_VERSION}/ttyd.${TTYD_ARCH}" -o /usr/local/bin/ttyd \
   && chmod 0755 /usr/local/bin/ttyd \
   && curl -fsSL "https://github.com/trzsz/trzsz-go/releases/download/v${TRZSZ_VERSION}/trzsz_${TRZSZ_VERSION}_linux_${TRZSZ_ARCH}.tar.gz" -o /tmp/trzsz.tar.gz \
@@ -85,9 +89,10 @@ COPY run.sh /run.sh
 COPY session.sh /usr/local/bin/ha-codex-session
 COPY remote.sh /usr/local/bin/ha-codex-remote
 COPY ha-codex-mcp-proxy.cjs /usr/local/bin/ha-codex-mcp-proxy.cjs
+COPY ha-codex-packages.cjs /usr/local/bin/ha-codex-package
 COPY tmux.conf /etc/ha-codex-tmux.conf
 COPY nginx.conf /etc/ha-codex-nginx.conf
-RUN chmod 0755 /run.sh /usr/local/bin/ha-codex-session \
+RUN chmod 0755 /run.sh /usr/local/bin/ha-codex-session /usr/local/bin/ha-codex-package \
   && chmod 0644 /etc/ha-codex-nginx.conf \
   && nginx -t -c /etc/ha-codex-nginx.conf
 
