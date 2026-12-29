@@ -1,0 +1,14 @@
+configuration:
+  ha_access:
+    name: Home Assistant access
+    description: >-
+      Manage lets the terminal and paired clients edit main YAML files, see all
+      entity states, check configuration and restart Core. Loaded YAML can
+      operate devices. Manage and control also permits direct service calls,
+      including locks and alarms. Only grant access to trusted users. Save and
+      restart Local Codex to apply. Package editing and Assist are separate.
+  allow_package_writes:
+    name: Allow package writes
+    description: >-
+      Allow editing YAML in packages/local_codex. Loaded packages can perform
+      Home Assistant actions. Save and restart Local Codex to apply.

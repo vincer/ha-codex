@@ -55,6 +55,8 @@ RUN case "${BUILD_ARCH:-${TARGETARCH}}" in \
   && adduser -S -D -H -u 10002 -h /nonexistent -s /sbin/nologin -G ha-mcp ha-mcp \
   && addgroup -S -g 10003 ha-packages \
   && adduser -S -D -H -u 10003 -h /nonexistent -s /sbin/nologin -G ha-packages ha-packages \
+  && addgroup -S -g 10004 ha-core \
+  && adduser -S -D -H -u 10004 -h /nonexistent -s /sbin/nologin -G ha-core ha-core \
   && mkdir -p /var/lib/local-codex/ha \
   && chmod 0700 /var/lib/local-codex \
   && curl -fsSL "https://github.com/tsl0922/ttyd/releases/download/${TTYD_VERSION}/ttyd.${TTYD_ARCH}" -o /usr/local/bin/ttyd \
@@ -90,9 +92,12 @@ COPY session.sh /usr/local/bin/ha-codex-session
 COPY remote.sh /usr/local/bin/ha-codex-remote
 COPY ha-codex-mcp-proxy.cjs /usr/local/bin/ha-codex-mcp-proxy.cjs
 COPY ha-codex-packages.cjs /usr/local/bin/ha-codex-package
+COPY ha-codex-core.cjs /usr/local/bin/ha-codex-core
+COPY ha-codex-yaml.cjs /usr/local/bin/ha-codex-yaml
 COPY tmux.conf /etc/ha-codex-tmux.conf
 COPY nginx.conf /etc/ha-codex-nginx.conf
 RUN chmod 0755 /run.sh /usr/local/bin/ha-codex-session /usr/local/bin/ha-codex-package \
+  && chmod 0755 /usr/local/bin/ha-codex-core /usr/local/bin/ha-codex-yaml \
   && chmod 0644 /etc/ha-codex-nginx.conf \
   && nginx -t -c /etc/ha-codex-nginx.conf
 
