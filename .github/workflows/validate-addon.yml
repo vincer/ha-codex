@@ -29,7 +29,7 @@ jobs:
       - name: Check out repository
         uses: actions/checkout@v7
 
-      - name: Check the MCP proxy and package service
+      - name: Check the MCP proxy, package service and management commands
         run: node --test .github/scripts/*.test.cjs
 
       - name: Read pinned build configuration
@@ -84,6 +84,9 @@ jobs:
             id codex
             id ha-mcp
             id ha-packages
+            id ha-core
+            test -x /usr/local/bin/ha-codex-core
+            test -x /usr/local/bin/ha-codex-yaml
             test -x /usr/local/bin/ha-codex-package
             if command -v npm >/dev/null 2>&1; then
               echo "npm must not be installed" >&2
@@ -190,7 +193,13 @@ jobs:
           assert config["map"] == [{"type": "homeassistant_config", "path": "/var/lib/local-codex/ha", "read_only": False}]
           assert config["options"]["allow_package_writes"] is False
           assert config["schema"]["allow_package_writes"] == "bool"
-          assert not set(config).intersection(["homeassistant_api", "hassio_api", "full_access", "host_network", "docker_api", "privileged"])
+          assert config["homeassistant_api"] is True
+          assert config["options"]["ha_access"] == "disabled"
+          assert config["schema"]["ha_access"] == "list(disabled|manage|manage_and_control)"
+          assert "1.2.57" in config["breaking_versions"]
+          assert not set(config).intersection(["hassio_api", "full_access", "host_network", "docker_api", "privileged"])
+          with open("home_assistant_codex_app/translations/en.yaml") as src:
+              assert yaml.safe_load(src)["configuration"]["ha_access"]["name"] == "Home Assistant access"
           PY
 
           # Exercise the real terminal process so the identity and environment
@@ -209,6 +218,7 @@ jobs:
           test ! -e /homeassistant
           test ! -x /var/lib/local-codex
           if ha-codex-package list; then exit 1; fi
+          if ha-codex-core status || ha-codex-yaml list; then exit 1; fi
           test ! -e /var/run/docker.sock
           test ! -s /etc/codex/config.toml
           echo workspace-ok > /data/workspace/ci-marker
@@ -244,6 +254,11 @@ jobs:
         run: |
           image="ha-codex:pr-${{ github.event.pull_request.number || github.run_id }}-${{ matrix.arch }}"
           bash .github/scripts/check-packages.sh "$image" "$RUNNER_TEMP/ha-codex-options.json"
+
+      - name: Check management options and revocation on an isolated fixture
+        run: |
+          image="ha-codex:pr-${{ github.event.pull_request.number || github.run_id }}-${{ matrix.arch }}"
+          bash .github/scripts/check-management.sh "$image" "$RUNNER_TEMP/ha-codex-options.json"
 
       - name: Clean up runtime containers and network
         if: always()

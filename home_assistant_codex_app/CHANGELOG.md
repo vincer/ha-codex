@@ -2,6 +2,12 @@
 
 All notable changes to HA Codex are documented here.
 
+## 1.2.57
+
+- Manual update required. Back up first. The app receives Home Assistant Core administrator permission on installation. The terminal does not receive that credential.
+- Added **Home Assistant access** (`ha_access`). It starts disabled. Choose `manage` to let terminal and paired clients edit main YAML files, inspect entity states, validate configuration and restart Core. Choose `manage_and_control` to also permit direct service calls, including locks and alarms. Loaded YAML can operate devices in either mode. Save and restart Local Codex to apply or revoke access.
+- Main YAML edits check for concurrent changes and save one private rollback copy per file. Direct Core restarts check configuration first. The existing package and Assist options stay independent. See [setup and recovery](https://github.com/vincer/ha-codex#optional-home-assistant-management).
+
 ## 1.2.56
 
 - Manual update required. Supervisor mounts the Home Assistant configuration read/write behind a root-only directory. Back up before updating. The terminal cannot browse the configuration through this mount.

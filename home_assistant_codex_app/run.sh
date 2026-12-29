@@ -204,6 +204,81 @@ for env_file in /run/s6/container_environment/*; do
   esac
 done
 
+# Local management is a separate opt-in from Assist and package editing.
+# Delete stale sockets before reading the option, including on a downgrade.
+for socket_dir in yaml core; do
+  if [ -S "/run/ha-codex/${socket_dir}/service.sock" ]; then
+    unlink "/run/ha-codex/${socket_dir}/service.sock"
+  fi
+done
+
+wait_for_service() {
+  local pid="$1" socket="$2"
+  shift 2
+  for _ in $(seq 1 50); do
+    kill -0 "${pid}" 2>/dev/null || return 1
+    if [ -S "${socket}" ] &&
+       env -i PATH=/usr/local/bin:/usr/bin:/bin "${AS_CODEX[@]}" "$@" >/dev/null 2>&1; then
+      return 0
+    fi
+    sleep 0.1
+  done
+  kill "${pid}" 2>/dev/null || true
+  return 1
+}
+
+start_core_service() (
+  cd / || exit 1
+  [ -n "${SUPERVISOR_API_TOKEN}" ] || exit 1
+  install -d -m 0750 -o ha-core -g codex /run/ha-codex/core || exit 1
+  chmod 2750 /run/ha-codex/core || exit 1
+  # Only the isolated Core process receives the token, through a pipe.
+  printf '%s\n' "${SUPERVISOR_API_TOKEN}" |
+    env -i PATH=/usr/local/bin:/usr/bin:/bin \
+      setpriv --reuid=ha-core --regid=ha-core --clear-groups \
+        --inh-caps=-all --ambient-caps=-all --bounding-set=-all --no-new-privs \
+      /usr/local/bin/ha-codex-core --serve "$@" &
+  wait_for_service "$!" /run/ha-codex/core/service.sock /usr/local/bin/ha-codex-core status
+)
+
+start_yaml_service() (
+  cd -P /var/lib/local-codex/ha || exit 1
+  [ -f configuration.yaml ] && [ ! -L configuration.yaml ] || exit 1
+  [ ! -L /data/ha-codex-yaml ] || exit 1
+  install -d -m 0700 -o root -g root /data/ha-codex-yaml || exit 1
+  install -d -m 0750 -o root -g codex /run/ha-codex/yaml || exit 1
+  chmod 2750 /run/ha-codex/yaml || exit 1
+  # The owner of the HA OS configuration is root. Drop all capabilities.
+  # This service has no Core credential and only handles existing YAML files.
+  env -i PATH=/usr/local/bin:/usr/bin:/bin \
+    setpriv --clear-groups --inh-caps=-all --ambient-caps=-all \
+      --bounding-set=-all --no-new-privs \
+    /usr/local/bin/ha-codex-yaml --serve </dev/null &
+  yaml_pid=$!
+  cd / || exit 1
+  wait_for_service "${yaml_pid}" /run/ha-codex/yaml/service.sock /usr/local/bin/ha-codex-yaml list
+)
+
+HA_ACCESS="$(option 'ha_access')"
+case "${HA_ACCESS}" in
+  manage|manage_and_control)
+    CORE_ARGS=()
+    if [ "${HA_ACCESS}" = manage_and_control ]; then
+      CORE_ARGS+=(--services)
+    fi
+    if start_core_service "${CORE_ARGS[@]}"; then
+      bashio::log.warning "Home Assistant Core access enabled for terminal and paired clients (${HA_ACCESS})."
+    else
+      bashio::log.warning "Core access unavailable. Check the app's Core API permission."
+    fi
+    if start_yaml_service; then
+      bashio::log.warning "Home Assistant YAML editing enabled for terminal and paired clients."
+    else
+      bashio::log.warning "YAML editing unavailable. Check the Home Assistant configuration mount."
+    fi
+    ;;
+  *) bashio::log.info "Home Assistant management disabled." ;;
+esac
 unset SUPERVISOR_API_TOKEN
 
 # The package process inherits only the dedicated directory as its cwd.
@@ -233,16 +308,7 @@ start_package_service() (
     /usr/local/bin/ha-codex-package --serve </dev/null &
   package_pid=$!
   cd / || exit 1
-  for _ in $(seq 1 50); do
-    kill -0 "${package_pid}" 2>/dev/null || exit 1
-    if [ -S /run/ha-codex/packages/service.sock ] &&
-       env -i PATH=/usr/local/bin:/usr/bin:/bin "${AS_CODEX[@]}" /usr/local/bin/ha-codex-package list >/dev/null 2>&1; then
-      exit 0
-    fi
-    sleep 0.1
-  done
-  kill "${package_pid}" 2>/dev/null || true
-  exit 1
+  wait_for_service "${package_pid}" /run/ha-codex/packages/service.sock /usr/local/bin/ha-codex-package list
 )
 if [ "$(option 'allow_package_writes')" = "true" ]; then
   if start_package_service; then
